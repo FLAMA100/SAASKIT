@@ -64,7 +64,7 @@ jobs:
           } >> .env
 
       - name: Push schema to Postgres
-        run: pnpm db:push -- --force
+        run: pnpm exec drizzle-kit push --force
         env:
           DATABASE_URL: postgresql://saaskit:saaskit_dev_password@localhost:5432/saaskit
 
