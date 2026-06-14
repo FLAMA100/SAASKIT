@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Cancel in-progress runs on the same branch when a new commit lands.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: Typecheck · Lint · Test · Build · E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: saaskit
+          POSTGRES_PASSWORD: saaskit_dev_password
+          POSTGRES_DB: saaskit
+        ports:
+          - 5432:5432
+        # Health check so steps don't race the container startup.
+        options: >-
+          --health-cmd="pg_isready -U saaskit -d saaskit"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Generate a real .env from CI secrets / sensible defaults so the env
+      # validator (T3-OSS) doesn't crash. Real production deploys override
+      # via Vercel / hosting env-var UI.
+      - name: Configure environment
+        run: |
+          cp .env.example .env
+          {
+            echo "DATABASE_URL=postgresql://saaskit:saaskit_dev_password@localhost:5432/saaskit"
+            echo "BETTER_AUTH_SECRET=ci-secret-not-for-production-32-chars"
+            echo "NEXT_PUBLIC_APP_URL=http://localhost:3000"
+          } >> .env
+
+      - name: Push schema to Postgres
+        run: pnpm db:push
+        env:
+          DATABASE_URL: postgresql://saaskit:saaskit_dev_password@localhost:5432/saaskit
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Unit tests
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+        env:
+          DATABASE_URL: postgresql://saaskit:saaskit_dev_password@localhost:5432/saaskit
+
+      # ---- E2E (Playwright) ----
+      # Exercise the production build the Build step just produced. Playwright
+      # boots the Next.js standalone server (see playwright.config.ts) and runs
+      # the critical journeys against it.
+
+      - name: Seed demo data for E2E
+        run: pnpm db:seed
+        env:
+          DATABASE_URL: postgresql://saaskit:saaskit_dev_password@localhost:5432/saaskit
+
+      - name: Install Playwright browser
+        run: pnpm exec playwright install --with-deps chromium
+
+      # Next's standalone output does NOT copy static assets or /public — the
+      # server 404s on its own JS/CSS without this. Copy them in so the client
+      # bundle hydrates and the dashboard flows work.
+      - name: Assemble standalone server assets
+        run: |
+          cp -r .next/static .next/standalone/.next/static
+          cp -r public .next/standalone/public
+
+      - name: E2E tests
+        run: pnpm e2e
+        env:
+          # The standalone server reads these at runtime (process.env). An http
+          # BETTER_AUTH_URL keeps Better Auth's session cookie non-Secure so it
+          # works over CI's plain HTTP; DISABLE_AUTH_RATELIMIT stops rapid-fire
+          # test logins from a single loopback IP tripping the built-in limiter.
+          DATABASE_URL: postgresql://saaskit:saaskit_dev_password@localhost:5432/saaskit
+          BETTER_AUTH_SECRET: ci-secret-not-for-production-32-chars
+          BETTER_AUTH_URL: http://localhost:3000
+          NEXT_PUBLIC_APP_URL: http://localhost:3000
+          DISABLE_AUTH_RATELIMIT: "true"
+
+      - name: Upload Playwright report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7

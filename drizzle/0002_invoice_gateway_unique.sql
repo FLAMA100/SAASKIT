@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "invoices_gateway_invoice_idx" ON "invoices" USING btree ("gateway","gateway_invoice_id");

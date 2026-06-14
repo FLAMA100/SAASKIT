@@ -1,0 +1,52 @@
+# Local development stack — Postgres + Redis bundled.
+# Run: docker compose up -d
+# Stop: docker compose down
+# Reset: docker compose down -v && docker compose up -d
+#
+# In production, swap to managed Supabase Postgres + Upstash Redis via .env.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: saaskit-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: saaskit
+      POSTGRES_PASSWORD: saaskit_dev_password
+      POSTGRES_DB: saaskit
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U saaskit -d saaskit"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: saaskit-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # Optional: a local SMTP catcher so email flows work without Resend
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: saaskit-mailpit
+    restart: unless-stopped
+    ports:
+      - "1025:1025"   # SMTP
+      - "8025:8025"   # Web UI at http://localhost:8025
+
+volumes:
+  postgres_data:
+  redis_data:
